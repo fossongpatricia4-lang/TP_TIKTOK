@@ -11,12 +11,16 @@ import {
   Dimensions,
   ActivityIndicator,
   ViewToken,
+  TouchableOpacity,
+  Platform,
 } from 'react-native';
+import Ionicons from 'react-native-vector-icons/Ionicons';
 import { collection, getDocs, query, orderBy } from 'firebase/firestore';
 import CommentsScreen from './CommentsScreen';
 import VideoCard, { VideoData } from '../components/VideoCard';
 import { auth, db } from '../config/firebaseconfig';
 import { likeVideo, unlikeVideo } from '../services/interactionService';
+import { getUserProfile } from '../services/userService';
 import { COLORS } from '../styles/theme';
 
 const { height: screenHeight } = Dimensions.get('window');
@@ -38,13 +42,14 @@ const DEMO_VIDEOS: VideoData[] = [
   },
 ];
 
-const HomeScreen = () => {
+const HomeScreen = ({ navigation }: any) => {
   const [videos, setVideos] = useState<VideoData[]>([]);
   const [loading, setLoading] = useState(true);
   const [activeVideoId, setActiveVideoId] = useState<string | null>(null);
   const [selectedVideoId, setSelectedVideoId] = useState<string | null>(null);
   const [likedVideos, setLikedVideos] = useState<Set<string>>(new Set());
   const [videoLikeCounts, setVideoLikeCounts] = useState<Record<string, number>>({});
+  const [usernames, setUsernames] = useState<Record<string, string>>({});
 
   const loadVideos = useCallback(async () => {
     try {
@@ -78,6 +83,25 @@ const HomeScreen = () => {
       fetched.forEach(v => { counts[v.id] = v.likesCount; });
       setVideoLikeCounts(counts);
       setActiveVideoId(fetched[0]?.id ?? null);
+
+      // Fetch usernames for each unique userId
+      const uniqueUserIds = [...new Set(fetched.map(v => v.userId))];
+      const usernameMap: Record<string, string> = {};
+      
+      await Promise.all(
+        uniqueUserIds.map(async (userId) => {
+          try {
+            const profile = await getUserProfile(userId);
+            if (profile?.username) {
+              usernameMap[userId] = profile.username;
+            }
+          } catch (error) {
+            console.error('Erreur récupération username:', error);
+          }
+        })
+      );
+      
+      setUsernames(usernameMap);
     } catch (error) {
       console.error('Erreur chargement vidéos:', error);
       setVideos(DEMO_VIDEOS);
@@ -144,6 +168,15 @@ const HomeScreen = () => {
 
   return (
     <View style={styles.container}>
+      {/* BOUTON DE RECHERCHE FLOTTANT (En haut à droite) */}
+      <TouchableOpacity 
+        style={styles.searchButton}
+        activeOpacity={0.8}
+        onPress={() => navigation.navigate('SearchUsers')}
+      >
+        <Ionicons name="search" size={26} color={COLORS.white} />
+      </TouchableOpacity>
+
       <FlatList
         data={videos}
         keyExtractor={item => item.id}
@@ -154,6 +187,8 @@ const HomeScreen = () => {
             isLiked={likedVideos.has(item.id)}
             onLike={() => handleLike(item.id)}
             onComment={() => setSelectedVideoId(item.id)}
+            navigation={navigation}
+            username={usernames[item.userId]}
           />
         )}
         pagingEnabled
@@ -178,13 +213,33 @@ const HomeScreen = () => {
 const styles = StyleSheet.create({
   container: {
     flex: 1,
-    backgroundColor: COLORS.black,
+    backgroundColor: COLORS.blackDeep,
   },
   loadingContainer: {
     flex: 1,
     justifyContent: 'center',
     alignItems: 'center',
-    backgroundColor: COLORS.black,
+    backgroundColor: COLORS.blackDeep,
+  },
+  searchButton: {
+    position: 'absolute',
+    // On adapte la hauteur selon l'encoche de l'iPhone ou d'Android
+    top: Platform.OS === 'ios' ? 55 : 20, 
+    right: 20,
+    zIndex: 100, // Crucial : fait flotter le bouton au-dessus de toutes les vidéos
+    backgroundColor: 'rgba(255, 255, 255, 0.12)', // Verre dépoli translucide
+    borderWidth: 1,
+    borderColor: 'rgba(255, 255, 255, 0.18)',
+    width: 48,
+    height: 48,
+    borderRadius: 24,
+    justifyContent: 'center',
+    alignItems: 'center',
+    shadowColor: '#000000',
+    shadowOffset: { width: 0, height: 4 },
+    shadowOpacity: 0.35,
+    shadowRadius: 6,
+    elevation: 8,
   },
 });
 

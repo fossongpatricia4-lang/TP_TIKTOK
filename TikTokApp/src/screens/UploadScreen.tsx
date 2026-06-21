@@ -1,8 +1,4 @@
-/**
- * TikTok Clone — UploadScreen.tsx
- * Écran d'upload de vidéos vers Cloudinary et Firestore
- * Développé par Dev 4
- */
+
 
 import React, { useState } from 'react';
 import {
@@ -10,433 +6,334 @@ import {
   Text,
   StyleSheet,
   TouchableOpacity,
+
+  TextInput,
   ActivityIndicator,
   Alert,
-  ScrollView,
-  TextInput,
+  KeyboardAvoidingView,
   Platform,
+  ScrollView,
 } from 'react-native';
+import { SafeAreaView } from 'react-native-safe-area-context';
 import { launchImageLibrary } from 'react-native-image-picker';
+import { collection, addDoc, serverTimestamp } from 'firebase/firestore';
+import Ionicons from 'react-native-vector-icons/Ionicons';
 import { auth, db } from '../config/firebaseconfig';
 import { CLOUDINARY_CONFIG } from '../config/cloudinaryConfig';
-import { COLORS } from '../styles/theme';
-import { addDoc, collection, serverTimestamp } from 'firebase/firestore';
+import { COLORS, FONTS, SPACING, BORDER_RADIUS, SHADOWS } from '../styles/theme';
+import Header from '../components/Header';
 
-interface SelectedVideo {
-  uri: string;
-  fileName: string;
-  type: string;
-  size: number;
-}
-
-const UploadScreen = () => {
-  const [selectedVideo, setSelectedVideo] = useState<SelectedVideo | null>(null);
+const UploadScreen = ({ navigation }: any) => {
+  const [videoUri, setVideoUri] = useState<string | null>(null);
+  const [videoType, setVideoType] = useState<string | null>(null);
+  const [videoName, setVideoName] = useState<string | null>(null);
   const [description, setDescription] = useState('');
-  const [uploading, setUploading] = useState(false);
-  const [uploadProgress, setUploadProgress] = useState(0);
+  const [loading, setLoading] = useState(false);
+  const [isFocused, setIsFocused] = useState(false);
 
-  /**
-   * Sélectionner une vidéo dans la galerie
-   */
-  const selectVideo = async () => {
-    try {
-      if (!launchImageLibrary) {
-        throw new Error('Image picker non disponible');
-      }
-
-      launchImageLibrary(
-        {
-          mediaType: 'video',
-          quality: 1,
-        },
-        (response) => {
-          try {
-            if (response.didCancel) {
-              console.log('Sélection annulée');
-            } else if (response.errorCode) {
-              Alert.alert('Erreur', `Erreur lors de la sélection: ${response.errorMessage}`);
-            } else if (response.assets && response.assets[0]) {
-              const asset = response.assets[0];
-              const uri = asset.uri || asset.path;
-              
-              if (!uri) {
-                Alert.alert('Erreur', 'Impossible de récupérer le chemin du fichier');
-                return;
-              }
-
-              setSelectedVideo({
-                uri,
-                fileName: asset.fileName || asset.filename || 'video.mp4',
-                type: asset.type || 'video/mp4',
-                size: asset.fileSize || 0,
-              });
-            }
-          } catch (err) {
-            console.error('Erreur dans le callback:', err);
-            Alert.alert('Erreur', 'Erreur lors du traitement du fichier');
-          }
+  // Étape 1 : Sélectionner la vidéo de la galerie
+  const selectVideo = () => {
+    launchImageLibrary(
+      {
+        mediaType: 'video',
+        videoQuality: 'high',
+      },
+      (response) => {
+        if (response.didCancel) {
+          return;
         }
-      );
-    } catch (error) {
-      console.error('Erreur selectVideo:', error);
-      Alert.alert('Erreur', `Impossible d'ouvrir la galerie: ${error instanceof Error ? error.message : 'Erreur inconnue'}`);
-    }
+        if (response.errorMessage) {
+          Alert.alert('Erreur', response.errorMessage);
+          return;
+        }
+
+        const asset = response.assets?.[0];
+        if (asset && asset.uri) {
+          setVideoUri(asset.uri);
+          setVideoType(asset.type || 'video/mp4');
+          setVideoName(asset.fileName || 'upload_video.mp4');
+        }
+      }
+    );
   };
 
-  /**
-   * Uploader la vidéo vers Cloudinary (unsigned upload)
-   */
-  const uploadToCloudinary = async (): Promise<string | null> => {
-    if (!selectedVideo) return null;
+  // Étape 2 : Envoyer sur Cloudinary, puis sauvegarder dans Firestore
+  const handlePublish = async () => {
+    if (!videoUri) {
+      Alert.alert('Attention', 'Veuillez d’abord sélectionner une vidéo.');
+      return;
+    }
+
+    setLoading(true);
 
     try {
-      const formData = new FormData();
-      formData.append('file', {
-        uri: selectedVideo.uri,
-        type: selectedVideo.type,
-        name: selectedVideo.fileName,
+      // 1. Préparation du FormData pour Cloudinary
+      const data = new FormData();
+      data.append('file', {
+        uri: Platform.OS === 'android' ? videoUri : videoUri.replace('file://', ''),
+        type: videoType,
+        name: videoName,
       } as any);
-      formData.append('upload_preset', CLOUDINARY_CONFIG.videoUploadPreset);
+      data.append('upload_preset', CLOUDINARY_CONFIG.videoUploadPreset || 't1ahbbgz');
 
-      setUploadProgress(30);
-
+      // 2. Envoi de la vidéo vers l'API REST de Cloudinary
+      const cloudName = CLOUDINARY_CONFIG.cloudName || 'dmuwi00uj';
       const response = await fetch(
-        `https://api.cloudinary.com/v1_1/${CLOUDINARY_CONFIG.cloudName}/video/upload`,
+        `https://api.cloudinary.com/v1_1/${cloudName}/video/upload`,
         {
           method: 'POST',
-          body: formData,
+          body: data,
+          headers: {
+            'Accept': 'application/json',
+            'Content-Type': 'multipart/form-data',
+          },
         }
       );
 
-      setUploadProgress(70);
+      const result = await response.json();
 
       if (!response.ok) {
-        throw new Error(`Erreur HTTP: ${response.status}`);
+        throw new Error(result.error?.message || "Échec de l'envoi sur Cloudinary");
       }
 
-      const data = await response.json();
-      setUploadProgress(100);
+      // L'URL de la vidéo renvoyée par Cloudinary
+      const videoUrl = result.secure_url;
 
-      return data.secure_url; // Retourner l'URL de la vidéo
-    } catch (error) {
-      console.error('Erreur lors de l\'upload Cloudinary:', error);
-      throw error;
-    }
-  };
+      // 3. Récupérer l'utilisateur connecté
+      const currentUser = auth.currentUser;
+      if (!currentUser) {
+        throw new Error('Utilisateur non connecté.');
+      }
 
-  /**
-   * Sauvegarder la vidéo dans Firestore
-   */
-  const saveVideoToFirestore = async (videoUrl: string): Promise<void> => {
-    const currentUser = auth.currentUser;
-    if (!currentUser) {
-      throw new Error('Utilisateur non authentifié');
-    }
-
-    try {
+      // 4. Enregistrement des détails dans Firestore
       await addDoc(collection(db, 'videos'), {
         userId: currentUser.uid,
-        description,
-        videoUrl,
-        thumbnail: '', // Peut être rempli automatiquement par Cloudinary
-        likes: 0,
-        comments: 0,
+        videoUrl: videoUrl,
+        description: description.trim(),
+        likesCount: 0,
+        commentsCount: 0,
         createdAt: serverTimestamp(),
       });
-    } catch (error) {
-      console.error('Erreur lors de la sauvegarde dans Firestore:', error);
-      throw error;
-    }
-  };
 
-  /**
-   * Gérer l'upload complet
-   */
-  const handleUpload = async () => {
-    if (!selectedVideo) {
-      Alert.alert('Erreur', 'Veuillez sélectionner une vidéo');
-      return;
-    }
-
-    if (!auth.currentUser) {
-      Alert.alert('Erreur', 'Vous devez être connecté pour uploader');
-      return;
-    }
-
-    setUploading(true);
-    setUploadProgress(0);
-
-    try {
-      // 1. Upload vers Cloudinary
-      const videoUrl = await uploadToCloudinary();
-      if (!videoUrl) throw new Error('Échec de l\'upload Cloudinary');
-
-      // 2. Sauvegarder dans Firestore
-      await saveVideoToFirestore(videoUrl);
-
-      // Succès
-      Alert.alert('Succès', 'Vidéo uploadée avec succès!');
-      setSelectedVideo(null);
-      setDescription('');
-      setUploadProgress(0);
-    } catch (error) {
-      console.error('Erreur lors de l\'upload:', error);
-      Alert.alert('Erreur', `Échec de l'upload: ${error instanceof Error ? error.message : 'Erreur inconnue'}`);
-      setUploadProgress(0);
+      Alert.alert('Succès', 'Votre vidéo a été publiée avec succès ! 🎉', [
+        {
+          text: 'Super !',
+          onPress: () => {
+            // Réinitialiser les états et rediriger vers l'écran d'accueil
+            setVideoUri(null);
+            setDescription('');
+            navigation.navigate('Home');
+          },
+        },
+      ]);
+    } catch (error: any) {
+      console.error(error);
+      Alert.alert('Erreur de publication', error.message || 'Une erreur est survenue lors de l’upload.');
     } finally {
-      setUploading(false);
+      setLoading(false);
+
     }
   };
 
   return (
-    <ScrollView style={styles.container}>
-      <View style={styles.header}>
-        <Text style={styles.title}>📤 Publier une vidéo</Text>
-      </View>
 
-      {/* Section de sélection */}
-      {!selectedVideo ? (
-        <TouchableOpacity
-          style={styles.selectButton}
-          onPress={selectVideo}
-          disabled={uploading}
-        >
-          <Text style={styles.selectButtonText}>Choisir une vidéo</Text>
-          <Text style={styles.selectButtonSub}>Appuyez pour sélectionner une vidéo depuis votre galerie</Text>
-        </TouchableOpacity>
-      ) : (
-        <View style={styles.selectedContainer}>
-          <View style={styles.videoInfo}>
-            <Text style={styles.label}>Fichier sélectionné:</Text>
-            <Text style={styles.fileName}>{selectedVideo.fileName}</Text>
-            <Text style={styles.fileSize}>
-              Taille: {(selectedVideo.size / 1024 / 1024).toFixed(2)} MB
-            </Text>
-          </View>
+    <SafeAreaView style={styles.container} edges={['bottom', 'left', 'right']}>
+      <Header title="Créer un Post" />
 
-          {/* Champ de description */}
-          <View style={styles.descriptionContainer}>
+      <KeyboardAvoidingView
+        style={{ flex: 1 }}
+        behavior={Platform.OS === 'ios' ? 'padding' : 'height'}
+      >
+        <ScrollView contentContainerStyle={styles.scrollContainer} keyboardShouldPersistTaps="handled">
+          {/* Zone de sélection de vidéo */}
+          <TouchableOpacity style={styles.uploadArea} onPress={selectVideo} activeOpacity={0.8}>
+            {videoUri ? (
+              <View style={styles.selectedContainer}>
+                <Ionicons name="checkmark-circle-outline" size={54} color={COLORS.success} style={{ marginBottom: 12 }} />
+                <Text style={styles.selectedText}>Vidéo sélectionnée !</Text>
+                <Text style={styles.fileName} numberOfLines={1}>{videoName}</Text>
+                <Text style={styles.changeBtnText}>Changer de vidéo</Text>
+              </View>
+            ) : (
+              <View style={styles.placeholderContainer}>
+                <Ionicons name="cloud-upload-outline" size={54} color={COLORS.primary} style={{ marginBottom: 12 }} />
+                <Text style={styles.placeholderText}>Sélectionner une vidéo</Text>
+                <Text style={styles.placeholderSub}>Format MP4 recommandé</Text>
+              </View>
+            )}
+          </TouchableOpacity>
+
+          {/* Champ Description */}
+          <View style={styles.inputContainer}>
             <Text style={styles.label}>Description</Text>
             <TextInput
-              style={styles.descriptionInput}
-              placeholder="Décrivez votre vidéo..."
-              placeholderTextColor="#666"
+              style={[
+                styles.textInput,
+                isFocused && styles.textInputFocused,
+              ]}
+              placeholder="Écrivez une légende captivante pour votre vidéo..."
+              placeholderTextColor={COLORS.gray}
+              multiline
+              numberOfLines={4}
               value={description}
               onChangeText={setDescription}
-              multiline
               maxLength={150}
-              editable={!uploading}
+              onFocus={() => setIsFocused(true)}
+              onBlur={() => setIsFocused(false)}
+
             />
             <Text style={styles.charCount}>{description.length}/150</Text>
           </View>
 
-          {/* Barre de progression */}
-          {uploading && uploadProgress > 0 && (
-            <View style={styles.progressContainer}>
-              <Text style={styles.progressText}>Upload en cours... {uploadProgress}%</Text>
-              <View style={styles.progressBar}>
-                <View
-                  style={[
-                    styles.progressFill,
-                    { width: `${uploadProgress}%` },
-                  ]}
-                />
+
+          {/* Bouton de publication */}
+          <TouchableOpacity
+            style={[
+              styles.publishButton,
+              (!videoUri || loading) ? styles.disabledButton : styles.enabledButton,
+            ]}
+            onPress={handlePublish}
+            disabled={!videoUri || loading}
+            activeOpacity={0.85}
+          >
+            {loading ? (
+              <View style={styles.loadingRow}>
+                <ActivityIndicator color={COLORS.white} size="small" style={{ marginRight: 8 }} />
+                <Text style={styles.publishButtonText}>Publication en cours...</Text>
               </View>
-            </View>
-          )}
+            ) : (
+              <Text style={styles.publishButtonText}>Publier la vidéo</Text>
+            )}
+          </TouchableOpacity>
+        </ScrollView>
+      </KeyboardAvoidingView>
+    </SafeAreaView>
 
-          {/* Boutons d'action */}
-          <View style={styles.buttonContainer}>
-            <TouchableOpacity
-              style={[styles.button, styles.cancelButton]}
-              onPress={() => {
-                setSelectedVideo(null);
-                setDescription('');
-              }}
-              disabled={uploading}
-            >
-              <Text style={styles.buttonText}>Annuler</Text>
-            </TouchableOpacity>
-
-            <TouchableOpacity
-              style={[styles.button, styles.uploadButton, uploading && styles.disabledButton]}
-              onPress={handleUpload}
-              disabled={uploading}
-            >
-              {uploading ? (
-                <ActivityIndicator color="#000" />
-              ) : (
-                <Text style={styles.uploadButtonText}>Publier</Text>
-              )}
-            </TouchableOpacity>
-          </View>
-        </View>
-      )}
-
-      {/* Info utile */}
-      <View style={styles.infoBox}>
-        <Text style={styles.infoTitle}>💡 Conseils</Text>
-        <Text style={styles.infoText}>• Vidéos recommandées: moins de 30 secondes</Text>
-        <Text style={styles.infoText}>• Format: MP4, MOV</Text>
-        <Text style={styles.infoText}>• Taille maximale: 500 MB</Text>
-      </View>
-    </ScrollView>
   );
 };
 
 const styles = StyleSheet.create({
   container: {
     flex: 1,
-    backgroundColor: COLORS.black,
-    paddingHorizontal: 16,
-    paddingVertical: 20,
+
+    backgroundColor: COLORS.blackDeep,
   },
-  header: {
-    marginBottom: 24,
-    paddingTop: 20,
-  },
-  title: {
-    color: COLORS.white,
-    fontSize: 28,
-    fontWeight: 'bold',
-  },
-  selectButton: {
-    backgroundColor: '#1a1a1a',
-    borderWidth: 2,
-    borderColor: '#FF3366',
-    borderRadius: 12,
-    padding: 32,
-    marginVertical: 20,
-    alignItems: 'center',
+  scrollContainer: {
+    flexGrow: 1,
+    padding: SPACING.lg,
     justifyContent: 'center',
   },
-  selectButtonText: {
-    color: '#FF3366',
-    fontSize: 18,
-    fontWeight: '600',
-    marginBottom: 8,
+  uploadArea: {
+    height: 240,
+    borderWidth: 1.5,
+    borderColor: COLORS.border,
+    borderStyle: 'dashed',
+    borderRadius: BORDER_RADIUS.lg,
+    backgroundColor: COLORS.darkObsidian,
+    justifyContent: 'center',
+    alignItems: 'center',
+    marginBottom: SPACING.xl,
+    overflow: 'hidden',
+    ...SHADOWS.soft,
   },
-  selectButtonSub: {
-    color: COLORS.lightGray,
-    fontSize: 14,
-    textAlign: 'center',
+  placeholderContainer: {
+    alignItems: 'center',
+    padding: SPACING.md,
   },
   selectedContainer: {
-    marginVertical: 20,
+    alignItems: 'center',
+    padding: SPACING.md,
+    width: '100%',
   },
-  videoInfo: {
-    backgroundColor: '#1a1a1a',
-    borderRadius: 12,
-    padding: 16,
-    marginBottom: 20,
-    borderLeftWidth: 4,
-    borderLeftColor: '#FF3366',
-  },
-  label: {
+  placeholderText: {
     color: COLORS.white,
-    fontSize: 16,
-    fontWeight: '600',
-    marginBottom: 8,
+    fontSize: FONTS.sizes.lg - 1,
+    fontWeight: '700',
+  },
+  placeholderSub: {
+    color: COLORS.gray,
+    fontSize: FONTS.sizes.sm,
+    marginTop: 5,
+  },
+  selectedText: {
+    color: COLORS.white,
+    fontSize: FONTS.sizes.lg - 1,
+    fontWeight: '700',
   },
   fileName: {
-    color: COLORS.white,
-    fontSize: 14,
-    marginBottom: 4,
-    fontWeight: '500',
-  },
-  fileSize: {
     color: COLORS.lightGray,
-    fontSize: 12,
+    fontSize: FONTS.sizes.md - 1,
+    marginTop: 6,
+    textAlign: 'center',
+    paddingHorizontal: 20,
   },
-  descriptionContainer: {
-    marginBottom: 20,
+  changeBtnText: {
+    color: COLORS.primary,
+    fontWeight: '700',
+    marginTop: SPACING.md,
+    fontSize: FONTS.sizes.sm + 1,
   },
-  descriptionInput: {
-    backgroundColor: '#1a1a1a',
+  inputContainer: {
+    marginBottom: SPACING.xl,
+  },
+  label: {
+    color: COLORS.lightGray,
+    fontSize: FONTS.sizes.sm,
+    fontWeight: '700',
+    textTransform: 'uppercase',
+    letterSpacing: 1,
+    marginBottom: SPACING.sm,
+  },
+  textInput: {
+    backgroundColor: COLORS.darkObsidian,
     color: COLORS.white,
-    borderRadius: 8,
-    padding: 12,
-    marginTop: 8,
+    borderRadius: BORDER_RADIUS.lg,
     borderWidth: 1,
-    borderColor: '#333',
-    fontSize: 14,
-    minHeight: 80,
+    borderColor: COLORS.border,
+    padding: SPACING.md,
+    height: 110,
     textAlignVertical: 'top',
+    fontSize: FONTS.sizes.md,
+  },
+  textInputFocused: {
+    borderColor: COLORS.primary,
+    shadowColor: COLORS.primary,
+    shadowOffset: { width: 0, height: 0 },
+    shadowOpacity: 0.25,
+    shadowRadius: 8,
   },
   charCount: {
-    color: COLORS.lightGray,
-    fontSize: 12,
-    marginTop: 4,
+    color: COLORS.gray,
+    fontSize: FONTS.sizes.sm,
     textAlign: 'right',
+    marginTop: 5,
   },
-  progressContainer: {
-    marginVertical: 20,
-  },
-  progressText: {
-    color: COLORS.white,
-    fontSize: 14,
-    marginBottom: 8,
-  },
-  progressBar: {
-    backgroundColor: '#1a1a1a',
-    height: 8,
-    borderRadius: 4,
-    overflow: 'hidden',
-  },
-  progressFill: {
-    backgroundColor: '#FF3366',
-    height: '100%',
-  },
-  buttonContainer: {
-    flexDirection: 'row',
-    gap: 12,
-    marginTop: 20,
-  },
-  button: {
-    flex: 1,
-    paddingVertical: 14,
-    borderRadius: 8,
+  publishButton: {
+    borderRadius: BORDER_RADIUS.lg,
+    paddingVertical: SPACING.md,
     alignItems: 'center',
-    justifyContent: 'center',
   },
-  cancelButton: {
-    backgroundColor: '#333',
-  },
-  uploadButton: {
-    backgroundColor: '#FF3366',
+  enabledButton: {
+    backgroundColor: COLORS.primary,
+    ...SHADOWS.glowPrimary,
   },
   disabledButton: {
-    opacity: 0.6,
+    opacity: 0.5,
+    backgroundColor: COLORS.darkObsidian,
+    borderWidth: 1,
+    borderColor: COLORS.border,
   },
-  buttonText: {
+  publishButtonText: {
     color: COLORS.white,
-    fontSize: 16,
-    fontWeight: '600',
+    fontSize: FONTS.sizes.lg - 1,
+    fontWeight: '800',
+    letterSpacing: 0.5,
   },
-  uploadButtonText: {
-    color: '#000',
-    fontSize: 16,
-    fontWeight: '600',
-  },
-  infoBox: {
-    backgroundColor: '#1a1a1a',
-    borderRadius: 12,
-    padding: 16,
-    marginVertical: 20,
-    borderLeftWidth: 4,
-    borderLeftColor: '#4CAF50',
-  },
-  infoTitle: {
-    color: COLORS.white,
-    fontSize: 16,
-    fontWeight: '600',
-    marginBottom: 12,
-  },
-  infoText: {
-    color: COLORS.lightGray,
-    fontSize: 13,
-    marginBottom: 6,
-    lineHeight: 18,
+  loadingRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'center',
+
   },
 });
 
